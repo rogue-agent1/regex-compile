@@ -1,5 +1,13 @@
-# regex-compile
-Regex to NFA compiler (Thompson's construction). Zero dependencies.
+# Regex Compile
+
+Regex to NFA/DFA compiler.
+
+## Usage
+
 ```bash
-python3 regex_compile.py --demo
+python3 regex_compile.py
 ```
+
+## License
+
+MIT
