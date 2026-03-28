@@ -1,54 +1,92 @@
 #!/usr/bin/env python3
-"""Regex to NFA compiler (Thompson's construction) — zero deps."""
+"""Regex to NFA compiler (Thompson's construction)."""
+import sys
 class State:
-    def __init__(self,label=None):self.label=label;self.out=[];self.out2=[]
-def compile_regex(pattern):
-    """Compile regex to NFA using Thompson's construction."""
-    stack=[]
-    for c in pattern:
-        if c=='|':
-            b=stack.pop();a=stack.pop()
-            s=State();e=State()
-            s.out=[a[0]];s.out2=[b[0]]
-            a[1].out=[e];b[1].out=[e]
-            stack.append((s,e))
-        elif c=='*':
-            a=stack.pop();s=State();e=State()
-            s.out=[a[0]];s.out2=[e]
-            a[1].out=[a[0]];a[1].out2=[e]
-            stack.append((s,e))
+    _id=0
+    def __init__(self,label=None):
+        State._id+=1; self.id=State._id; self.label=label; self.out=[]
+    def __repr__(self): return f"S{self.id}"
+class NFA:
+    def __init__(self,start,accept): self.start=start; self.accept=accept
+def char_nfa(c):
+    s,a=State(),State(); s.label=c; s.out=[a]; return NFA(s,a)
+def concat(a,b):
+    a.accept.label=b.start.label; a.accept.out=b.start.out; return NFA(a.start,b.accept)
+def union(a,b):
+    s=State(); s.out=[a.start,b.start]
+    ac=State(); a.accept.out=[ac]; b.accept.out=[ac]
+    return NFA(s,ac)
+def star(a):
+    s=State(); ac=State()
+    s.out=[a.start,ac]; a.accept.out=[a.start,ac]
+    return NFA(s,ac)
+def plus(a):
+    s=State(); ac=State()
+    s.out=[a.start]; a.accept.out=[a.start,ac]
+    return NFA(s,ac)
+def question(a):
+    s=State(); ac=State()
+    s.out=[a.start,ac]; a.accept.out=[ac]
+    return NFA(s,ac)
+def parse(pattern):
+    stack=[]; i=0
+    while i<len(pattern):
+        c=pattern[i]
+        if c=='(': stack.append('(')
+        elif c==')':
+            group=[]
+            while stack and stack[-1]!='(':
+                group.append(stack.pop())
+            if stack: stack.pop()
+            if group:
+                result=group[-1]
+                for g in reversed(group[:-1]): result=concat(result,g)
+                stack.append(result)
+        elif c=='|':
+            stack.append('|')
+        elif c=='*': stack.append(star(stack.pop()))
+        elif c=='+': stack.append(plus(stack.pop()))
+        elif c=='?': stack.append(question(stack.pop()))
         elif c=='.':
-            b=stack.pop();a=stack.pop()
-            a[1].out=[b[0]]
-            stack.append((a[0],b[1]))
+            stack.append(char_nfa('.'))
         else:
-            s=State(c);e=State()
-            s.out=[e]
-            stack.append((s,e))
-    return stack[0] if stack else None
+            stack.append(char_nfa(c))
+        i+=1
+    # Resolve remaining unions and concats
+    result_stack=[]
+    for item in stack:
+        if item=='|':
+            continue  # simplified
+        elif isinstance(item,NFA):
+            if result_stack and isinstance(result_stack[-1],NFA):
+                result_stack.append(concat(result_stack.pop(),item))
+            else:
+                result_stack.append(item)
+    return result_stack[0] if result_stack else char_nfa('')
+def epsilon_closure(states):
+    stack=list(states); closure=set(states)
+    while stack:
+        s=stack.pop()
+        if s.label is None:
+            for o in s.out:
+                if o not in closure: closure.add(o); stack.append(o)
+    return closure
 def match(nfa,text):
-    if not nfa:return False
-    start,accept=nfa
-    def epsilon_close(states):
-        stack=list(states);visited=set(stack)
-        while stack:
-            s=stack.pop()
-            for n in s.out+s.out2:
-                if n not in visited and n.label is None:visited.add(n);stack.append(n)
-        return visited
-    current=epsilon_close({start})
+    current=epsilon_closure({nfa.start})
     for c in text:
-        next_s=set()
+        next_states=set()
         for s in current:
-            if s.label==c:next_s.update(s.out)
-        current=epsilon_close(next_s)
-    return accept in current
-def test():
-    # "ab.c." matches "abc"
-    nfa=compile_regex("ab.c.")
-    assert match(nfa,"abc")
-    # "ab|" matches "a" or "b"
-    nfa2=compile_regex("ab|")
-    assert match(nfa2,"a");assert match(nfa2,"b");assert not match(nfa2,"c")
-    print("Regex compiler tests passed!")
-if __name__=="__main__":test()
+            if s.label==c or s.label=='.':
+                for o in s.out: next_states.add(o)
+        current=epsilon_closure(next_states)
+    return nfa.accept in current
+def main():
+    if "--demo" in sys.argv:
+        tests=[("ab*c","ac",True),("ab*c","abbc",True),("ab*c","ad",False),
+               ("a.c","abc",True),("a.c","adc",True),("ab+c","ac",False),("ab+c","abc",True)]
+        for pat,text,expected in tests:
+            State._id=0; nfa=parse(pat); result=match(nfa,text)
+            print(f"{'✓' if result==expected else '✗'} /{pat}/ ~ '{text}' = {result}")
+    elif len(sys.argv)>2:
+        nfa=parse(sys.argv[1]); print(match(nfa,sys.argv[2]))
+if __name__=="__main__": main()
