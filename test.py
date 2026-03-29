@@ -1,0 +1,12 @@
+from regex_compile import match
+assert match("abc", "abc")
+assert not match("abc", "abd")
+assert match("ab*c", "ac")
+assert match("ab*c", "abbc")
+assert match("a.c", "abc")
+assert match("a|b", "a")
+assert match("a|b", "b")
+assert match("(ab)+", "abab")
+assert match("a?b", "b")
+assert match("a?b", "ab")
+print("Regex compile tests passed")

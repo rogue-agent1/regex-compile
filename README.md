@@ -1,13 +1,9 @@
 # regex-compile
 
-Regex to NFA/DFA Compiler. Zero-dependency, single-file Python CLI.
+Regex compiler to NFA with matching. Zero dependencies, single file, Python 3.8+.
 
 ## Usage
 
 ```bash
 python3 regex_compile.py --help
 ```
-
-## License
-
-MIT

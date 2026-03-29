@@ -1,114 +1,147 @@
 #!/usr/bin/env python3
-"""Regex to NFA/DFA Compiler - Thompson's construction + subset construction."""
+"""Regex compiler to NFA. Zero dependencies."""
 import sys
 
 class State:
-    _id = 0
-    def __init__(self):
-        self.id = State._id; State._id += 1
-        self.transitions = {}; self.epsilon = []
+    def __init__(self, label=None):
+        self.label = label
+        self.transitions = {}  # char -> [State]
+        self.epsilon = []      # epsilon transitions
+        self.accepting = False
 
 class NFA:
-    def __init__(self, start, accept):
-        self.start = start; self.accept = accept
+    def __init__(self, start, end):
+        self.start = start; self.end = end; end.accepting = True
 
-def char_nfa(c):
-    s, a = State(), State()
-    s.transitions[c] = [a]
-    return NFA(s, a)
-
-def concat(a, b):
-    a.accept.epsilon.append(b.start)
-    return NFA(a.start, b.accept)
-
-def union(a, b):
-    s, f = State(), State()
-    s.epsilon = [a.start, b.start]
-    a.accept.epsilon.append(f); b.accept.epsilon.append(f)
-    return NFA(s, f)
-
-def star(a):
-    s, f = State(), State()
-    s.epsilon = [a.start, f]
-    a.accept.epsilon = [a.start, f]
-    return NFA(s, f)
-
-def parse_regex(pattern):
-    pos = [0]
-    def expr():
-        t = term()
-        while pos[0] < len(pattern) and pattern[pos[0]] == "|":
-            pos[0] += 1; t = union(t, term())
-        return t
-    def term():
-        f = factor()
-        while pos[0] < len(pattern) and pattern[pos[0]] not in "|)":
-            f = concat(f, factor())
-        return f
-    def factor():
-        b = base()
-        while pos[0] < len(pattern) and pattern[pos[0]] == "*":
-            pos[0] += 1; b = star(b)
-        return b
-    def base():
-        if pos[0] < len(pattern) and pattern[pos[0]] == "(":
-            pos[0] += 1; e = expr(); pos[0] += 1; return e
-        c = pattern[pos[0]]; pos[0] += 1; return char_nfa(c)
-    return expr()
-
-def epsilon_closure(states):
-    stack = list(states); result = set(states)
-    while stack:
-        s = stack.pop()
-        for e in s.epsilon:
-            if e not in result: result.add(e); stack.append(e)
-    return frozenset(result)
-
-def nfa_to_dfa(nfa):
-    start = epsilon_closure({nfa.start})
-    states = {start: 0}; queue = [start]; trans = {}
-    alphabet = set()
-    def collect(s, visited=None):
-        if visited is None: visited = set()
-        if s in visited: return
-        visited.add(s)
-        for c in s.transitions: alphabet.add(c)
-        for e in s.epsilon: collect(e, visited)
-        for targets in s.transitions.values():
-            for t in targets: collect(t, visited)
-    collect(nfa.start)
-    while queue:
-        current = queue.pop(0)
-        for c in alphabet:
+    def match(self, text):
+        current = self._epsilon_closure({self.start})
+        for ch in text:
             next_states = set()
-            for s in current:
-                for t in s.transitions.get(c, []):
-                    next_states.add(t)
-            if next_states:
-                closure = epsilon_closure(next_states)
-                if closure not in states:
-                    states[closure] = len(states); queue.append(closure)
-                trans[(states[current], c)] = states[closure]
-    accept = {states[s] for s in states if nfa.accept in s}
-    return states, trans, accept
+            for state in current:
+                for s in state.transitions.get(ch, []):
+                    next_states.add(s)
+                for s in state.transitions.get(".", []):
+                    next_states.add(s)
+            current = self._epsilon_closure(next_states)
+        return any(s.accepting for s in current)
 
-def main():
-    if len(sys.argv) < 2:
-        print("Usage: regex_compile.py <pattern> [test-string]"); sys.exit(1)
-    pattern = sys.argv[1]
-    State._id = 0
-    nfa = parse_regex(pattern)
-    states, trans, accept = nfa_to_dfa(nfa)
-    print(f"Pattern: {pattern}")
-    print(f"DFA states: {len(states)}, Accept: {accept}")
-    for (s, c), t in sorted(trans.items()):
-        print(f"  δ({s}, {c}) = {t}")
-    if len(sys.argv) > 2:
-        test = sys.argv[2]; state = 0
-        for c in test:
-            state = trans.get((state, c), -1)
-            if state == -1: break
-        print(f"\nTest '{test}': {'✓ Match' if state in accept else '✗ No match'}")
+    def _epsilon_closure(self, states):
+        stack = list(states)
+        closure = set(states)
+        while stack:
+            s = stack.pop()
+            for next_s in s.epsilon:
+                if next_s not in closure:
+                    closure.add(next_s)
+                    stack.append(next_s)
+        return closure
+
+def compile(pattern):
+    tokens = _tokenize(pattern)
+    pos = [0]
+    nfa = _parse_expr(tokens, pos)
+    return nfa
+
+def _tokenize(pattern):
+    tokens = []
+    i = 0
+    while i < len(pattern):
+        if pattern[i] == '\\' and i+1 < len(pattern):
+            tokens.append(("CHAR", pattern[i+1])); i += 2
+        elif pattern[i] in "()|*+?.":
+            tokens.append(("META", pattern[i])); i += 1
+        else:
+            tokens.append(("CHAR", pattern[i])); i += 1
+    return tokens
+
+def _parse_expr(tokens, pos):
+    left = _parse_seq(tokens, pos)
+    while pos[0] < len(tokens) and tokens[pos[0]] == ("META", "|"):
+        pos[0] += 1
+        right = _parse_seq(tokens, pos)
+        left = _alt(left, right)
+    return left
+
+def _parse_seq(tokens, pos):
+    parts = []
+    while pos[0] < len(tokens) and tokens[pos[0]] not in [("META","|"),("META",")")]:
+        parts.append(_parse_atom(tokens, pos))
+    if not parts:
+        s = State(); return NFA(s, s)
+    result = parts[0]
+    for p in parts[1:]:
+        result = _concat(result, p)
+    return result
+
+def _parse_atom(tokens, pos):
+    if pos[0] >= len(tokens):
+        s = State(); return NFA(s, s)
+    tok = tokens[pos[0]]
+    if tok == ("META", "("):
+        pos[0] += 1
+        nfa = _parse_expr(tokens, pos)
+        if pos[0] < len(tokens) and tokens[pos[0]] == ("META", ")"):
+            pos[0] += 1
+    elif tok == ("META", "."):
+        pos[0] += 1
+        s, e = State(), State()
+        s.transitions["."] = [e]
+        nfa = NFA(s, e)
+    elif tok[0] == "CHAR":
+        pos[0] += 1
+        s, e = State(), State()
+        s.transitions[tok[1]] = [e]
+        nfa = NFA(s, e)
+    else:
+        pos[0] += 1
+        s = State(); return NFA(s, s)
+    # Quantifiers
+    while pos[0] < len(tokens):
+        if tokens[pos[0]] == ("META", "*"):
+            pos[0] += 1; nfa = _star(nfa)
+        elif tokens[pos[0]] == ("META", "+"):
+            pos[0] += 1; nfa = _plus(nfa)
+        elif tokens[pos[0]] == ("META", "?"):
+            pos[0] += 1; nfa = _optional(nfa)
+        else: break
+    return nfa
+
+def _concat(a, b):
+    a.end.accepting = False
+    a.end.epsilon.append(b.start)
+    return NFA(a.start, b.end)
+
+def _alt(a, b):
+    s, e = State(), State()
+    s.epsilon.extend([a.start, b.start])
+    a.end.accepting = False; a.end.epsilon.append(e)
+    b.end.accepting = False; b.end.epsilon.append(e)
+    return NFA(s, e)
+
+def _star(a):
+    s, e = State(), State()
+    s.epsilon.extend([a.start, e])
+    a.end.accepting = False
+    a.end.epsilon.extend([a.start, e])
+    return NFA(s, e)
+
+def _plus(a):
+    s, e = State(), State()
+    s.epsilon.append(a.start)
+    a.end.accepting = False
+    a.end.epsilon.extend([a.start, e])
+    return NFA(s, e)
+
+def _optional(a):
+    s, e = State(), State()
+    s.epsilon.extend([a.start, e])
+    a.end.accepting = False; a.end.epsilon.append(e)
+    return NFA(s, e)
+
+def match(pattern, text):
+    return compile(pattern).match(text)
 
 if __name__ == "__main__":
-    main()
+    pattern = sys.argv[1] if len(sys.argv) > 1 else "ab*c"
+    text = sys.argv[2] if len(sys.argv) > 2 else "abbc"
+    print(f"/{pattern}/ matches \"{text}\": {match(pattern, text)}")
